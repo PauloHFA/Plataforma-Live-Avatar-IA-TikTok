@@ -29,6 +29,8 @@ def test_obs_controller_with_mock_client():
     assert obs.switch_scene("studio_space") is True
     assert fake_client.scenes == ["SafeScene", "studio_space"]
     assert obs.get_dropped_frame_pct() == pytest.approx(2.5)
+    obs.disconnect()
+    assert obs.connected is False
 
 
 @pytest.mark.unit
@@ -94,3 +96,50 @@ def test_cli_build_runtime():
     orch, app = build_runtime(Settings(), source_mode="simulator", sim_rate=2.0)
     assert orch.source is not None
     assert app.title.startswith("Live IA TikTok")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_orchestrator_connects_obs_on_start_and_selects_tts_providers(tmp_path):
+    from services.orchestrator.brain.llm_client import OpenAICompatibleLLMClient
+    from services.orchestrator.pipeline import OrchestratorService
+    from services.orchestrator.voice.tts_client import EdgeTTSClient, OpenAITTSClient
+
+    fake_obs_client = SimpleNamespace(
+        set_current_program_scene=lambda name: None,
+        get_stats=lambda: SimpleNamespace(output_total_frames=100, output_skipped_frames=0),
+        disconnect=lambda: None,
+    )
+    obs = OBSController(client=fake_obs_client)
+    obs.connected = False
+
+    settings_edge = Settings(
+        config_dir=tmp_path / "no_cfg",
+        sqlite_path=tmp_path / "obs.db",
+        tts_cache_dir=tmp_path / "cache",
+        tts_provider="edge",
+        llm_base_url="http://localhost:11434/v1",
+        llm_api_key="",
+        obs_enabled=True,
+    )
+    orch = OrchestratorService(settings_edge, obs_controller=obs)
+    assert isinstance(orch.voice.client, EdgeTTSClient)
+    assert isinstance(orch.brain.client, OpenAICompatibleLLMClient)
+    # Evita chamada de rede durante prewarm neste teste unitário
+    from services.orchestrator.voice.tts_client import MockSineTTSClient
+
+    orch.voice.client = MockSineTTSClient()
+    await orch.start(start_ws=False, start_source=False, start_obs=True)
+    assert obs.connected is True
+    await orch.stop()
+    assert obs.connected is False
+
+    settings_openai = Settings(
+        config_dir=tmp_path / "no_cfg",
+        sqlite_path=tmp_path / "oa.db",
+        tts_cache_dir=tmp_path / "cache2",
+        tts_provider="openai",
+        llm_api_key="sk-shared",
+    )
+    orch_oa = OrchestratorService(settings_openai)
+    assert isinstance(orch_oa.voice.client, OpenAITTSClient)

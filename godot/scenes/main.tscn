@@ -43,6 +43,9 @@ spread = 180.0
 initial_velocity_min = 180.0
 initial_velocity_max = 420.0
 
+[node name="SFXPlayer" type="AudioStreamPlayer" parent="GiftFX"]
+volume_db = -6.0
+
 [node name="OverlayUI" parent="." instance=ExtResource("5_overlay")]
 
 [node name="SafeModeUI" parent="." instance=ExtResource("6_safe")]

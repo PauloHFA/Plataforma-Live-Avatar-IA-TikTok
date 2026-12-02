@@ -73,9 +73,11 @@ async def test_end_to_end_ws_godot_gift_chat_and_kill_switch(tmp_path: Path):
             )
         )
 
-        # Aguarda mensagens WebSocket (gift_fx + overlays + speaks)
+        # Aguarda mensagens WebSocket (sync inicial + gift_fx + overlays + speaks)
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and len(received_cmds) < 5:
+        while time.monotonic() < deadline and not {"gift_fx", "overlay", "speak"}.issubset(
+            {c.get("cmd") for c in received_cmds}
+        ):
             try:
                 raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
                 received_cmds.append(json.loads(raw))

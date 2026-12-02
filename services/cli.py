@@ -27,7 +27,10 @@ def build_runtime(
     mode = (source_mode or settings.live_source_mode).lower()
     source: LiveSource
     if mode == "tiktok":
-        source = TikTokLiveSource(settings.tiktok_unique_id)
+        source = TikTokLiveSource(
+            settings.tiktok_unique_id,
+            sign_api_key=settings.tiktok_sign_api_key,
+        )
     else:
         source = SimulatorSource(events_per_second=sim_rate)
 
@@ -35,7 +38,7 @@ def build_runtime(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        await orchestrator.start(start_ws=True, start_source=True)
+        await orchestrator.start(start_ws=True, start_source=True, start_obs=True)
         try:
             yield
         finally:

@@ -17,6 +17,7 @@ from services.models import GodotInboundMessage
 logger = logging.getLogger(__name__)
 
 InboundCallback = Callable[[GodotInboundMessage], Awaitable[None] | None]
+ConnectCallback = Callable[[ServerConnection], Awaitable[None] | None]
 
 
 class AvatarWebSocketServer:
@@ -28,6 +29,7 @@ class AvatarWebSocketServer:
         self._server: Server | None = None
         self._clients: set[ServerConnection] = set()
         self._callbacks: list[InboundCallback] = []
+        self._connect_callbacks: list[ConnectCallback] = []
         self._lock = asyncio.Lock()
 
     @property
@@ -43,6 +45,9 @@ class AvatarWebSocketServer:
     def on_message(self, cb: InboundCallback) -> None:
         self._callbacks.append(cb)
 
+    def on_connect(self, cb: ConnectCallback) -> None:
+        self._connect_callbacks.append(cb)
+
     async def start(self) -> None:
         self._server = await serve(self._handle_client, self.host, self.port)
         logger.info("WebSocket Godot ativo em ws://%s:%s/avatar", self.host, self.bound_port)
@@ -57,10 +62,26 @@ class AvatarWebSocketServer:
             await self._server.wait_closed()
             self._server = None
 
+    async def send_to(self, ws: ServerConnection, command: BaseModel | dict[str, Any]) -> bool:
+        payload = (
+            command.model_dump_json()
+            if isinstance(command, BaseModel)
+            else json.dumps(command, ensure_ascii=False)
+        )
+        try:
+            await ws.send(payload)
+            return True
+        except Exception:
+            return False
+
     async def _handle_client(self, ws: ServerConnection) -> None:
         async with self._lock:
             self._clients.add(ws)
         try:
+            for connect_cb in list(self._connect_callbacks):
+                connect_res = connect_cb(ws)
+                if inspect.isawaitable(connect_res):
+                    await connect_res
             async for raw in ws:
                 try:
                     data = json.loads(raw)

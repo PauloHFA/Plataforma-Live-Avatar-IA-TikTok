@@ -21,7 +21,13 @@ from services.models import (
 )
 from services.orchestrator.storage import AuditRepository
 from services.orchestrator.voice.cache import AudioCache
-from services.orchestrator.voice.tts_client import MockSineTTSClient, TTSClient, VoiceService
+from services.orchestrator.voice.tts_client import (
+    EdgeTTSClient,
+    MockSineTTSClient,
+    OpenAITTSClient,
+    TTSClient,
+    VoiceService,
+)
 
 
 class _FailingTTSClient(TTSClient):
@@ -102,6 +108,28 @@ def test_tiktoklive_normalization_without_network():
     assert ev_gift.payload.gift.coins == 1000
     assert ev_gift.payload.gift.streak_final is True
 
+    # Compatibilidade com campos do TikTokLive v7 (nick_name, gift_name, total)
+    v7_user = SimpleNamespace(id=55, nick_name="LunaFan", unique_id="lunafan")
+    ev_viewers = TikTokLiveSource.normalize_raw_event(
+        "viewer_count", SimpleNamespace(total=342)
+    )
+    assert ev_viewers.type == EventType.VIEWER_COUNT
+    assert ev_viewers.payload.viewer_count == 342
+
+    ev_v7_gift = TikTokLiveSource.normalize_raw_event(
+        "gift",
+        SimpleNamespace(
+            user=v7_user,
+            gift=SimpleNamespace(id=77, gift_name="Rose", diamond_count=1, streakable=False),
+            repeat_count=3,
+            streaking=False,
+        ),
+    )
+    assert ev_v7_gift.user.nick == "LunaFan"
+    assert ev_v7_gift.payload.gift is not None
+    assert ev_v7_gift.payload.gift.name == "Rose"
+    assert ev_v7_gift.payload.gift.coins == 3
+
 
 @pytest.mark.unit
 @pytest.mark.asyncio
@@ -145,6 +173,61 @@ async def test_voice_service_cache_and_fallback(tmp_path: Path):
     rf = await failing_voice.synthesize_speech("Qualquer fala", Emotion.NEUTRA)
     assert rf.used_fallback is True
     assert rf.audio_path.exists()
+
+    # Cache suportando MP3 (usado pelo EdgeTTSClient)
+    mp3_cache = AudioCache(tmp_path / "cache_mp3")
+    saved_mp3 = mp3_cache.put(
+        "pt-BR-FranciscaNeural", "Olá em MP3", b"ID3\x03\x00\x00\x00\x00\x00\x00fake", r1.visemes
+    )
+    assert saved_mp3.suffix == ".mp3"
+    loaded_mp3 = mp3_cache.get("pt-BR-FranciscaNeural", "Olá em MP3")
+    assert loaded_mp3 is not None
+    assert loaded_mp3[0] == saved_mp3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_openai_and_edge_tts_clients(monkeypatch):
+    import httpx
+    import respx
+
+    from services.orchestrator.voice.visemes import synthesize_sine_wav
+
+    sample_wav, _ = synthesize_sine_wav("Olá mundo")
+    oa = OpenAITTSClient(api_key="sk-test", base_url="https://mock.tts/v1")
+    with respx.mock(base_url="https://mock.tts/v1") as router:
+        router.post("/audio/speech").mock(return_value=httpx.Response(200, content=sample_wav))
+        audio_bytes, visemes = await oa.synthesize(
+            text="Olá mundo",
+            voice="pt-BR-FranciscaNeural",
+            emotion=Emotion.ALEGRE,
+            timeout_seconds=3.0,
+        )
+        assert audio_bytes[:4] == b"RIFF"
+        assert len(visemes) >= 2
+    await oa.close()
+
+    # EdgeTTSClient com stream mockado (sem rede)
+    class _FakeCommunicate:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"ID3\x03\x00fake-mp3-bytes"}
+            yield {"type": "WordBoundary", "offset": 0, "duration": 15_000_000}
+
+    import edge_tts
+
+    monkeypatch.setattr(edge_tts, "Communicate", _FakeCommunicate)
+    edge = EdgeTTSClient()
+    mp3_bytes, edge_visemes = await edge.synthesize(
+        text="Salve chat!",
+        voice="pt-BR-FranciscaNeural",
+        emotion=Emotion.ALEGRE,
+        timeout_seconds=4.0,
+    )
+    assert mp3_bytes.startswith(b"ID3")
+    assert len(edge_visemes) >= 2
 
 
 @pytest.mark.unit

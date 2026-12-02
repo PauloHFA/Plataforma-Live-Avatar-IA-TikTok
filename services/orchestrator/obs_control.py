@@ -49,6 +49,18 @@ class OBSController:
             self.connected = False
             return False
 
+    def disconnect(self) -> None:
+        if self._client is not None:
+            close_fn = getattr(self._client, "disconnect", None) or getattr(
+                self._client, "close", None
+            )
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception as exc:
+                    logger.debug("Erro ao encerrar cliente OBS: %s", exc)
+        self.connected = False
+
     def switch_to_contingency(self) -> bool:
         if not self.connected or self._client is None:
             return False

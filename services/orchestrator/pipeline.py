@@ -8,6 +8,9 @@ import logging
 import time
 from collections import deque
 from typing import Any
+from urllib.parse import urlparse
+
+from websockets.asyncio.server import ServerConnection
 
 from services.ingest.base import LiveSource
 from services.models import (
@@ -49,7 +52,9 @@ from services.orchestrator.storage import AuditRepository
 from services.orchestrator.voice.cache import AudioCache
 from services.orchestrator.voice.tts_client import (
     AzureSpeechTTSClient,
+    EdgeTTSClient,
     MockSineTTSClient,
+    OpenAITTSClient,
     TTSClient,
     VoiceService,
 )
@@ -134,26 +139,49 @@ class OrchestratorService:
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
     def _build_llm_client(self) -> LLMClient:
-        if self.settings.llm_api_key and self.settings.llm_api_key != "[REDACTED]":
+        api_key = self.settings.llm_api_key.strip()
+        parsed = urlparse(self.settings.llm_base_url)
+        is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+        if (api_key and api_key != "[REDACTED]") or is_local:
             return OpenAICompatibleLLMClient(
                 base_url=self.settings.llm_base_url,
-                api_key=self.settings.llm_api_key,
+                api_key=api_key if (api_key and api_key != "[REDACTED]") else "local",
             )
         return RuleMockLLMClient()
 
     def _build_tts_client(self) -> TTSClient:
-        if (
-            self.settings.tts_provider == "azure"
-            and self.settings.tts_api_key
-            and self.settings.tts_api_key != "[REDACTED]"
-        ):
+        provider = self.settings.tts_provider.strip().lower()
+        tts_key = self.settings.tts_api_key.strip()
+        llm_key = self.settings.llm_api_key.strip()
+
+        if provider == "azure" and tts_key and tts_key != "[REDACTED]":
             return AzureSpeechTTSClient(
-                api_key=self.settings.tts_api_key,
+                api_key=tts_key,
                 region=self.settings.tts_region,
             )
+        if provider == "openai":
+            resolved_key = (
+                tts_key
+                if (tts_key and tts_key != "[REDACTED]")
+                else (llm_key if (llm_key and llm_key != "[REDACTED]") else "")
+            )
+            if resolved_key:
+                return OpenAITTSClient(
+                    api_key=resolved_key,
+                    base_url=self.settings.tts_base_url,
+                    model=self.settings.tts_model,
+                )
+        if provider == "edge":
+            return EdgeTTSClient()
         return MockSineTTSClient()
 
-    async def start(self, *, start_ws: bool = True, start_source: bool = True) -> None:
+    async def start(
+        self,
+        *,
+        start_ws: bool = True,
+        start_source: bool = True,
+        start_obs: bool = False,
+    ) -> None:
         await self.audit.initialize()
         await self.audit.purge_expired(self.settings.retention_days)
         await self.audit.start_session(self.session_id)
@@ -162,11 +190,15 @@ class OrchestratorService:
             [*self.persona.greetings_cache, *self.persona.fallback_lines]
         )
 
+        if start_obs and self.settings.obs_enabled:
+            await asyncio.to_thread(self.obs.connect)
+
         self.ws_server.on_message(self._on_godot_message)
+        self.ws_server.on_connect(self._on_godot_connected)
         if start_ws:
             await self.ws_server.start()
 
-        # Envia selo de IA e meta inicial para Godot
+        # Envia selo de IA e meta inicial para clientes já conectados
         await self.ws_server.broadcast(
             OverlayCommand(type="ai_badge", data={"label": "Avatar de IA", "visible": True})
         )
@@ -181,6 +213,26 @@ class OrchestratorService:
         self._tasks.append(asyncio.create_task(self._worker_loop()))
         self._tasks.append(asyncio.create_task(self._idle_and_maintenance_loop()))
 
+    async def _on_godot_connected(self, ws: ServerConnection) -> None:
+        """Sincroniza selo de IA, meta e safe_mode assim que um cliente Godot conecta."""
+        await self.ws_server.send_to(
+            ws,
+            OverlayCommand(type="ai_badge", data={"label": "Avatar de IA", "visible": True}),
+        )
+        await self.ws_server.send_to(
+            ws,
+            OverlayCommand(
+                type="goal",
+                data={
+                    "title": self.gift_matrix.live_goal.title,
+                    "current": self.memory.total_coins,
+                    "target": self.gift_matrix.live_goal.target_coins,
+                },
+            ),
+        )
+        if self.state_machine.safe_mode:
+            await self.ws_server.send_to(ws, SafeModeCommand(on=True, reason="reconnect_sync"))
+
     async def stop(self) -> None:
         self._running = False
         for task in self._tasks:
@@ -193,6 +245,13 @@ class OrchestratorService:
         if self.source is not None:
             await self.source.close()
         await self.ws_server.stop()
+        self.obs.disconnect()
+        for client in (self.brain.client, self.voice.client):
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                res = close_fn()
+                if asyncio.iscoroutine(res):
+                    await res
         await self.audit.end_session(
             self.session_id,
             peak_viewers=self.peak_viewers,

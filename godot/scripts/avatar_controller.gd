@@ -22,6 +22,7 @@ var _eye_expression: String = "open"
 var _active_gesture: String = "idle"
 var _gesture_timer: float = 0.0
 var _gesture_intensity: float = 1.0
+var _fallback_speech_timer: float = 0.0
 
 var _eye_textures: Dictionary = {}
 var _mouth_textures: Dictionary = {}
@@ -171,6 +172,10 @@ func _process(delta: float) -> void:
 		var viseme := _lookup_viseme(_speech_elapsed)
 		if lipsync != null:
 			lipsync.update_mouth(delta, viseme)
+		if _fallback_speech_timer > 0.0:
+			_fallback_speech_timer = maxf(0.0, _fallback_speech_timer - delta)
+			if _fallback_speech_timer == 0.0:
+				_on_audio_finished()
 
 
 func trigger_gesture(gesture_name: String, duration: float = 2.6, intensity: float = 1.0) -> void:
@@ -229,12 +234,41 @@ func _blink() -> void:
 		right_eye.scale.y = 1.0
 
 
+func _str_field(d: Dictionary, key: String, fallback: String = "") -> String:
+	var val = d.get(key)
+	return str(val) if val != null else fallback
+
+
 func _lookup_viseme(t: float) -> String:
 	var active := "sil"
 	for frame in _viseme_frames:
 		if typeof(frame) == TYPE_DICTIONARY and float(frame.get("t", 0.0)) <= t:
-			active = String(frame.get("v", "sil"))
+			active = _str_field(frame, "v", "sil")
 	return active
+
+
+func apply_mood(mood_name: String) -> void:
+	if current_state == State.SAFE_MODE:
+		return
+	if emotion_system != null and mood_name != "":
+		emotion_system.apply_emotion(mood_name)
+
+
+func _load_audio_stream(audio_path: String) -> AudioStream:
+	if audio_path == "" or not FileAccess.file_exists(audio_path):
+		return null
+	var lower := audio_path.to_lower()
+	if lower.ends_with(".mp3"):
+		return AudioStreamMP3.load_from_file(audio_path)
+	return AudioStreamWAV.load_from_file(audio_path)
+
+
+func _estimate_speech_duration() -> float:
+	var last_t := 1.4
+	for frame in _viseme_frames:
+		if typeof(frame) == TYPE_DICTIONARY:
+			last_t = maxf(last_t, float(frame.get("t", 0.0)) + 0.35)
+	return clampf(last_t, 1.2, 6.0)
 
 
 func speak_command(cmd: Dictionary) -> void:
@@ -242,22 +276,26 @@ func speak_command(cmd: Dictionary) -> void:
 		return
 	if current_state == State.SPEAKING and not bool(cmd.get("interruptible", true)):
 		stop_all()
-	_current_id = String(cmd.get("id", ""))
-	_viseme_frames = cmd.get("visemes", [])
+	_current_id = _str_field(cmd, "id")
+	var raw_visemes = cmd.get("visemes")
+	_viseme_frames = raw_visemes if typeof(raw_visemes) == TYPE_ARRAY else []
 	_speech_elapsed = 0.0
+	_fallback_speech_timer = 0.0
 
 	if emotion_system != null:
-		emotion_system.apply_emotion(String(cmd.get("emotion", "neutral")))
-	var gesture := String(cmd.get("gesture", "idle"))
+		emotion_system.apply_emotion(_str_field(cmd, "emotion", "neutral"))
+	var gesture := _str_field(cmd, "gesture", "idle")
 	if gesture != "" and gesture != "idle":
 		trigger_gesture(gesture, 3.0, 1.0)
 
-	var audio_path := String(cmd.get("audio_path", ""))
-	if audio_path != "" and FileAccess.file_exists(audio_path):
-		var stream := AudioStreamWAV.load_from_file(audio_path)
-		if stream != null:
-			audio_player.stream = stream
-			audio_player.play()
+	var audio_path := _str_field(cmd, "audio_path")
+	var stream := _load_audio_stream(audio_path)
+	if stream != null:
+		audio_player.stream = stream
+		audio_player.play()
+	else:
+		# Fallback seguro caso áudio não possa ser carregado: evita travar fila por 8s
+		_fallback_speech_timer = _estimate_speech_duration()
 
 	current_state = State.SPEAKING
 	speech_started.emit(_current_id)
@@ -265,6 +303,7 @@ func speak_command(cmd: Dictionary) -> void:
 
 func stop_all() -> void:
 	audio_player.stop()
+	_fallback_speech_timer = 0.0
 	_viseme_frames = []
 	_active_gesture = "idle"
 	_gesture_timer = 0.0
@@ -287,6 +326,7 @@ func set_safe_mode(enabled: bool) -> void:
 
 
 func _on_audio_finished() -> void:
+	_fallback_speech_timer = 0.0
 	var done_id := _current_id
 	_current_id = ""
 	_viseme_frames = []

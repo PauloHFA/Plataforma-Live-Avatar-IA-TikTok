@@ -37,6 +37,28 @@ layout_mode = 2
 theme_override_font_sizes/font_size = 22
 text = "Últimos Presentes:"
 
+[node name="RightPanel" type="VBoxContainer" parent="."]
+offset_left = 600.0
+offset_top = 220.0
+offset_right = 1044.0
+offset_bottom = 600.0
+
+[node name="PollLabel" type="Label" parent="RightPanel"]
+visible = false
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Enquete (!votar a / b):"
+horizontal_alignment = 2
+autowrap_mode = 3
+
+[node name="HallLabel" type="Label" parent="RightPanel"]
+visible = false
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "Hall da Live (Lendários):"
+horizontal_alignment = 2
+autowrap_mode = 3
+
 [node name="BottomCaption" type="PanelContainer" parent="."]
 offset_left = 48.0
 offset_top = 1580.0

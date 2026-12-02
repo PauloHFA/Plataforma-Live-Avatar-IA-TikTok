@@ -25,6 +25,7 @@ class TikTokLiveSource(LiveSource):
         self,
         unique_id: str,
         *,
+        sign_api_key: str = "",
         client_factory: Any = None,
         max_backoff_seconds: float = 60.0,
         base_backoff_seconds: float = 1.0,
@@ -34,6 +35,7 @@ class TikTokLiveSource(LiveSource):
             base_backoff_seconds=base_backoff_seconds,
         )
         self.unique_id = unique_id if unique_id.startswith("@") else f"@{unique_id}"
+        self.sign_api_key = sign_api_key.strip()
         self._client_factory = client_factory
         self._client: Any = None
 
@@ -47,14 +49,31 @@ class TikTokLiveSource(LiveSource):
                 "TikTokLive não instalado. Instale o extra opcional `pip install '.[tiktok]'` "
                 "ou utilize LIVE_SOURCE_MODE=simulator."
             ) from exc
+
+        if self.sign_api_key and self.sign_api_key != "[REDACTED]":
+            try:
+                from TikTokLive.client.web.web_settings import WebDefaults
+
+                WebDefaults.tiktok_sign_api_key = self.sign_api_key
+            except Exception as exc:
+                logger.warning("Não foi possível configurar TIKTOK_SIGN_API_KEY: %s", exc)
+
         return TikTokLiveClient(unique_id=self.unique_id)
 
     @staticmethod
     def _extract_user(raw_user: Any) -> EventUser:
-        uid = str(getattr(raw_user, "id", None) or getattr(raw_user, "unique_id", "anon"))
+        uid = str(
+            getattr(raw_user, "id", None)
+            or getattr(raw_user, "user_id", None)
+            or getattr(raw_user, "unique_id", None)
+            or getattr(raw_user, "username", None)
+            or "anon"
+        )
         nick = str(
             getattr(raw_user, "nickname", None)
+            or getattr(raw_user, "nick_name", None)
             or getattr(raw_user, "unique_id", None)
+            or getattr(raw_user, "username", None)
             or "Visitante"
         )[:80]
         follow_info = getattr(raw_user, "follow_info", None)
@@ -80,12 +99,17 @@ class TikTokLiveSource(LiveSource):
             )
         if kind == "gift":
             gift = getattr(raw_event, "gift", None)
-            name = str(getattr(gift, "name", "Gift"))
-            diamond = int(getattr(gift, "diamond_count", 1) or 1)
+            name = str(
+                getattr(gift, "name", None) or getattr(gift, "gift_name", None) or "Gift"
+            )
+            diamond = int(
+                getattr(gift, "diamond_count", 0) or getattr(gift, "diamond_cost", 0) or 1
+            )
             repeat = int(getattr(raw_event, "repeat_count", 1) or 1)
             streakable = bool(getattr(gift, "streakable", False))
             streaking = bool(getattr(raw_event, "streaking", False))
             streak_final = not (streakable and streaking)
+            raw_gift_id = getattr(gift, "id", None) or getattr(raw_event, "gift_id", None)
             return NormalizedEvent(
                 type=EventType.GIFT,
                 user=user,
@@ -95,7 +119,7 @@ class TikTokLiveSource(LiveSource):
                         coins=max(1, diamond * repeat),
                         repeat=max(1, repeat),
                         streak_final=streak_final,
-                        gift_id=str(getattr(gift, "id", "")) or None,
+                        gift_id=str(raw_gift_id) if raw_gift_id else None,
                     )
                 ),
             )
@@ -113,7 +137,11 @@ class TikTokLiveSource(LiveSource):
         if kind == "join":
             return NormalizedEvent(type=EventType.JOIN, user=user)
         if kind == "viewer_count":
-            count = int(getattr(raw_event, "m_total", 0) or getattr(raw_event, "viewer_count", 0))
+            count = int(
+                getattr(raw_event, "total", 0)
+                or getattr(raw_event, "m_total", 0)
+                or getattr(raw_event, "viewer_count", 0)
+            )
             return NormalizedEvent(
                 type=EventType.VIEWER_COUNT,
                 user=user,
@@ -127,16 +155,22 @@ class TikTokLiveSource(LiveSource):
             from TikTokLive.events import (
                 CommentEvent,
                 ConnectEvent,
+                DisconnectEvent,
                 FollowEvent,
                 GiftEvent,
                 JoinEvent,
                 LikeEvent,
+                RoomUserSeqEvent,
                 ShareEvent,
             )
 
             async def _on_connect(_ev: Any) -> None:
                 self._connected = True
                 logger.info("Conectado ao TikTok LIVE: %s", self.unique_id)
+
+            async def _on_disconnect(_ev: Any) -> None:
+                self._connected = False
+                logger.warning("Desconectado do TikTok LIVE: %s", self.unique_id)
 
             async def _on_comment(ev: Any) -> None:
                 await self.emit_event(self.normalize_raw_event("chat", ev))
@@ -156,14 +190,19 @@ class TikTokLiveSource(LiveSource):
             async def _on_join(ev: Any) -> None:
                 await self.emit_event(self.normalize_raw_event("join", ev))
 
+            async def _on_room_users(ev: Any) -> None:
+                await self.emit_event(self.normalize_raw_event("viewer_count", ev))
+
             handlers = (
                 (ConnectEvent, _on_connect),
+                (DisconnectEvent, _on_disconnect),
                 (CommentEvent, _on_comment),
                 (GiftEvent, _on_gift),
                 (FollowEvent, _on_follow),
                 (ShareEvent, _on_share),
                 (LikeEvent, _on_like),
                 (JoinEvent, _on_join),
+                (RoomUserSeqEvent, _on_room_users),
             )
             for event_cls, handler in handlers:
                 self._client.on(event_cls)(handler)
@@ -172,12 +211,25 @@ class TikTokLiveSource(LiveSource):
             # Permite uso em testes com client_factory mockada sem TikTokLive instalada
             pass
 
-        self._connected = True
+        # Em TikTokLive >= 6/7, `connect()` bloqueia até a live encerrar,
+        # enquanto `start()` retorna uma Task não bloqueante.
+        connect_fn = getattr(self._client, "connect", None)
         start_fn = getattr(self._client, "start", None)
-        if start_fn is not None:
-            res = start_fn()
-            if asyncio.iscoroutine(res):
-                await res
+        try:
+            if callable(connect_fn):
+                res = connect_fn()
+                if asyncio.iscoroutine(res):
+                    await res
+            elif callable(start_fn):
+                if self._client_factory is not None:
+                    self._connected = True
+                res = start_fn()
+                if asyncio.iscoroutine(res):
+                    res = await res
+                if isinstance(res, asyncio.Task):
+                    await res
+        finally:
+            self._connected = False
 
     async def close(self) -> None:
         self._closed = True

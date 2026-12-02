@@ -14,12 +14,17 @@ func _ready() -> void:
 	avatar.speech_finished.connect(_on_speech_finished)
 
 
+func _str_field(d: Dictionary, key: String, fallback: String = "") -> String:
+	var val = d.get(key)
+	return str(val) if val != null else fallback
+
+
 func _on_command_received(cmd: Dictionary) -> void:
-	var kind := String(cmd.get("cmd", ""))
+	var kind := _str_field(cmd, "cmd")
 	match kind:
 		"speak":
 			if overlay_ui != null and bool(cmd.get("caption", true)):
-				overlay_ui.show_caption(String(cmd.get("text", "")))
+				overlay_ui.show_caption(_str_field(cmd, "text"))
 			avatar.speak_command(cmd)
 		"gift_fx":
 			gift_fx.trigger(cmd)
@@ -29,12 +34,15 @@ func _on_command_received(cmd: Dictionary) -> void:
 		"safe_mode":
 			var on := bool(cmd.get("on", false))
 			avatar.set_safe_mode(on)
-			safe_mode_ui.set_active(on, String(cmd.get("reason", "")))
+			safe_mode_ui.set_active(on, _str_field(cmd, "reason"))
 		"stop_speech":
 			avatar.stop_all()
 		"scene":
 			scene_director.apply_scene_command(cmd)
-			var scene_action := String(cmd.get("action", ""))
+			var scene_mood := _str_field(cmd, "mood")
+			if scene_mood != "" and avatar.has_method("apply_mood"):
+				avatar.apply_mood(scene_mood)
+			var scene_action := _str_field(cmd, "action")
 			if scene_action != "":
 				avatar.trigger_gesture(scene_action, 3.2, 1.1)
 

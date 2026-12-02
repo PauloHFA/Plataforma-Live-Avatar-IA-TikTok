@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     )
 
     tiktok_unique_id: str = "@seu_usuario"
+    tiktok_sign_api_key: str = ""
     live_source_mode: str = "simulator"
 
     # LLM
@@ -36,9 +37,11 @@ class Settings(BaseSettings):
     # TTS
     tts_provider: str = "mock"
     tts_voice: str = "pt-BR-FranciscaNeural"
+    tts_base_url: str = "https://api.openai.com/v1"
+    tts_model: str = "gpt-4o-mini-tts"
     tts_api_key: str = ""
     tts_region: str = "brazilsouth"
-    tts_timeout_seconds: float = Field(default=4.0, ge=0.5, le=20.0)
+    tts_timeout_seconds: float = Field(default=6.0, ge=0.5, le=20.0)
     tts_cache_dir: Path = Path("./audio_cache")
 
     # Orçamento, retenção e segurança
@@ -52,6 +55,7 @@ class Settings(BaseSettings):
     api_port: int = 8080
     ws_host: str = "127.0.0.1"
     ws_port: int = 8765
+    obs_enabled: bool = True
     obs_ws_url: str = "ws://127.0.0.1:4455"
     obs_ws_password: str = ""
     obs_contingency_scene: str = "Contingencia"
