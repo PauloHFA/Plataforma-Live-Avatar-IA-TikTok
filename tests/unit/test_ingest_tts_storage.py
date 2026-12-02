@@ -110,9 +110,7 @@ def test_tiktoklive_normalization_without_network():
 
     # Compatibilidade com campos do TikTokLive v7 (nick_name, gift_name, total)
     v7_user = SimpleNamespace(id=55, nick_name="LunaFan", unique_id="lunafan")
-    ev_viewers = TikTokLiveSource.normalize_raw_event(
-        "viewer_count", SimpleNamespace(total=342)
-    )
+    ev_viewers = TikTokLiveSource.normalize_raw_event("viewer_count", SimpleNamespace(total=342))
     assert ev_viewers.type == EventType.VIEWER_COUNT
     assert ev_viewers.payload.viewer_count == 342
 

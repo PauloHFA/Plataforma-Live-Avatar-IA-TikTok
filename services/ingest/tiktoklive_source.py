@@ -99,9 +99,7 @@ class TikTokLiveSource(LiveSource):
             )
         if kind == "gift":
             gift = getattr(raw_event, "gift", None)
-            name = str(
-                getattr(gift, "name", None) or getattr(gift, "gift_name", None) or "Gift"
-            )
+            name = str(getattr(gift, "name", None) or getattr(gift, "gift_name", None) or "Gift")
             diamond = int(
                 getattr(gift, "diamond_count", 0) or getattr(gift, "diamond_cost", 0) or 1
             )
